@@ -1,0 +1,74 @@
+{
+  "name": "@zakkster/lite-studio",
+  "version": "1.1.0",
+  "description": "In-page visual debugger for @zakkster/lite-signal reactive graphs. A pure consumer of @zakkster/lite-devtools: live layered DAG view (SVG), node inspector, engine stats, lifecycle log, and DOT export. Non-self-instrumenting -- it never creates a signal, so it adds zero nodes to the graph it inspects. Zero runtime dependencies of its own.",
+  "type": "module",
+  "main": "./Studio.js",
+  "types": "./Studio.d.ts",
+  "exports": {
+    ".": {
+      "types": "./Studio.d.ts",
+      "node": "./Studio.js",
+      "import": "./Studio.js",
+      "default": "./Studio.js"
+    }
+  },
+  "files": [
+    "Studio.js",
+    "Studio.d.ts",
+    "llms.txt",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "test": "node --test --test-reporter=spec test/*.test.mjs",
+    "test:gc": "node --expose-gc --test --test-reporter=spec test/*.test.mjs",
+    "verify": "npm run test:gc"
+  },
+  "keywords": [
+    "devtools",
+    "debugger",
+    "inspector",
+    "signals",
+    "reactive",
+    "graph",
+    "dag",
+    "visualizer",
+    "svg",
+    "overlay",
+    "lite",
+    "zero-dependency",
+    "diff",
+    "churn"
+  ],
+  "author": "Zahary Shinikchiev <shinikchiev@yahoo.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PeshoVurtoleta/lite-studio.git"
+  },
+  "homepage": "https://github.com/PeshoVurtoleta/lite-studio#readme",
+  "bugs": {
+    "url": "https://github.com/PeshoVurtoleta/lite-studio/issues",
+    "email": "shinikchiev@yahoo.com"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/PeshoVurtoleta"
+  },
+  "peerDependencies": {
+    "@zakkster/lite-devtools": "^1.1.0",
+    "@zakkster/lite-time": "^1.0.0"
+  },
+  "devDependencies": {
+    "@zakkster/lite-devtools": "^1.1.0",
+    "@zakkster/lite-signal": "^1.2.0",
+    "@zakkster/lite-time": "^1.0.1",
+    "happy-dom": "^20.10.1"
+  }
+}

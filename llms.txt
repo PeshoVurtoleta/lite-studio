@@ -1,0 +1,100 @@
+# @zakkster/lite-studio
+
+> In-page visual debugger for @zakkster/lite-signal reactive graphs. A pure CONSUMER
+> of @zakkster/lite-devtools (the data layer). Renders a live layered DAG (SVG),
+> a node inspector, engine stats, a lifecycle log, and DOT export, as a draggable
+> overlay. Non-self-instrumenting: it never creates a signal, so it adds zero nodes
+> to the graph it inspects. ESM only. Zero runtime deps of its own.
+> Peers: @zakkster/lite-devtools ^1.1.0, @zakkster/lite-time ^1.0.0 (lite-signal 1.2 transitive).
+
+## Architecture (separation of concerns)
+
+  lite-signal   -> reactive engine + introspection (describe/forEach*/nodeId/stats)
+  lite-devtools -> walks/inspects the graph (graph/inspect/monitor/track/toDot)
+  lite-studio   -> renders + interacts (this package). Consumes devtools only.
+  lite-time     -> every() drives the poll cadence
+
+lite-studio computes nothing about the graph itself. It is also a GHOST: all of its
+state lives in plain variables and the DOM is updated imperatively. It never calls
+signal()/computed()/effect(), so it does not pollute activeNodes or trip leakWatch.
+
+## Exports
+
+- mount(roots, options?) -> controller     // roots: handle | handle[]; the only entry point
+
+options: { cadenceMs?: number (default 300), title?: string }
+controller: {
+  refresh()        // re-read the graph now; relayout only if structure changed
+  select(id|null)  // select a node by stable id (or clear)
+  unmount()        // remove panel, stop cadence, dispose listeners (idempotent)
+}
+
+## What it renders
+
+- Graph view: layered DAG, sources left -> observers right. signal=ellipse,
+  computed=box, effect=diamond; colour by kind; live value in each node.
+  Each node group carries `data-id` and `data-kind` attributes so downstream
+  tooling (CSS, screenshot diffs, integration tests) can target a specific
+  node by stable engine id.
+  Layout is STABLE -- recomputed only on node/edge-set change; value changes
+  update text in place and flash. Large graphs scroll (overflow:auto). No
+  pan/zoom in v1.
+- Inspector: click a node -> kind/id/value/observed + dependencies + observers as
+  clickable chips (navigate the graph).
+- Engine stats: live monitor() (signals/computeds/effects/activeLinks/activeNodes/pooledLinks).
+- Lifecycle log: nodes added/removed across ticks + root connect/disconnect via track().
+  On lite-signal >= 1.2.1, also surfaces engine-cascade `dispose` events.
+- Leak sparkline (1.1): 60-sample SVG strip backed by devtools' `leakWatch`,
+  sampled once a second; line tints red on suspected-growth samples. The
+  whole strip is plain SVG, imperative updates -- stays out of the graph
+  it measures.
+- Copy DOT: toDot(graph(roots)) to the clipboard.
+
+## Update model
+
+Studio has two structural-update paths, picked automatically via
+`capabilities().mutationHook`:
+
+- **Event-driven (lite-signal >= 1.2.1)**: devtools' `watchGraph` fires the
+  re-render exactly when the watched neighbourhood changed (microtask-coalesced).
+  `cadenceMs` falls back to driving a slower (>= 1000ms) `monitor()` stats
+  refresh only -- the graph itself updates as fast as the engine notifies.
+- **Poll fallback (lite-signal 1.2.0)**: a `lite-time` `every(cadenceMs)`
+  cadence (~300ms default) polls `graph()` / `monitor()`. Structure signature
+  (sorted node ids + edges) is diffed each tick: structural change -> relayout
+  + redraw; otherwise -> in-place value refresh + flash.
+
+In BOTH modes, each tick also runs devtools' `diff()` against the previous
+snapshot, so freshly-added nodes flash on entry (the same diff surfaces
+owner-cascade disposals on the lite-signal 1.2+ engine). No synchronous hooks
+on the user's links.
+
+## Gotchas / design notes
+
+- Non-self-instrumenting is a hard constraint: studio uses NO signals internally.
+- studio reads a node's value from the graph() DESCRIPTOR's own `value` field, NOT via
+  inspect().value (which uses peek() and returns undefined on a plain descriptor).
+- Effects carry no value -> rendered without a value line.
+- Relayout is gated on structure only; value churn never moves nodes.
+- Requires a DOM; mount() throws otherwise. Tested headless with happy-dom.
+- `refresh()` / `select()` after `unmount()` are documented no-ops (don't throw, don't
+  re-mount the panel). Same for double-unmount.
+- `flashTimers` entries are erased from the Map both on dispose and when the
+  setTimeout callback fires -- the Map cannot accumulate dead handles across a
+  long session.
+- `renderStats` updates `textContent` on six pre-built value spans -- it does NOT
+  clear `innerHTML` or rebuild the panel per tick. Per-tick allocation on a
+  21-node graph sits around 300-2000 B (under a 4 KB ceiling, asserted in
+  test/02-extras.test.mjs).
+
+## Not in v1
+
+Pan/zoom (scroll instead) and force-directed layout are intentionally omitted.
+A Chrome DevTools extension panel could reuse this renderer later, fed bridged
+JSON snapshots from a page agent instead of live handles.
+
+## Constraints
+
+- ESM only ("type": "module"). Node >= 18 for the test harness; runtime is the browser.
+- Peers: @zakkster/lite-devtools, @zakkster/lite-time. No runtime deps of its own.
+- Files are ASCII. License MIT (c) Zahary Shinikchiev.
