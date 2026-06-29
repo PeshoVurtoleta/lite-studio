@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-06-29
+
+### Added
+
+- **Allocation panel.** A steady-state allocation oscilloscope that consumes
+  devtools' `watchAllocations`: three sparklines -- op-5 recomputes, node
+  allocations, pool growth -- plus a cumulative totals line. Flat at zero in
+  steady state; the node-alloc trace spikes under create/dispose churn while the
+  engine's free-list absorbs it (pool stays flat). Non-self-instrumenting like
+  every other panel: it adds zero nodes to the graph it measures.
+
+### Changed
+
+- Peer dependency `@zakkster/lite-devtools` raised to `^1.2.0` (for
+  `watchAllocations`). Through devtools 1.2's own peer this transitively requires
+  `@zakkster/lite-signal >= 1.6.0-preview`.
+
+### Notes
+
+- Tests: 26 pass / 1 skipped under `node --test` (the skip is the `--expose-gc`
+  heap-delta budget test; `npm run test:gc` runs it, 27/27). The allocation panel
+  is covered by `test/04-allocation.test.mjs`, which drives sampling through a
+  `lite-time` test double (records `every()` registrations, flushed via
+  `__tickAll`) so the panel updates deterministically with no real timers.
+- `mount()` is unchanged -- no new options or controller methods. The panel is
+  always-on and samples at `max(cadenceMs, 1000)` ms.
+
 ## [1.1.0] - 2026-06-11
 
 ### Added

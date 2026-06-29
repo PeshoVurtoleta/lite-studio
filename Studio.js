@@ -1,5 +1,5 @@
 /**
- * @zakkster/lite-studio v1.1.0 (event-driven + leak sparkline)
+ * @zakkster/lite-studio v1.2.0 (event-driven + leak sparkline + allocation panel)
  * ----------------------------
  * An in-page, mountable visual debugger for @zakkster/lite-signal reactive graphs.
  * It is a pure CONSUMER of @zakkster/lite-devtools (the data layer): it never walks
@@ -16,13 +16,16 @@
  * so the graph never jumps under you. Structure is polled on a lite-time cadence. Each
  * tick also diffs the previous graph snapshot via devtools' diff() (1.1): freshly-added
  * nodes flash the same way value changes do, so structural churn is visible at a glance.
- * Peers @zakkster/lite-devtools ^1.1.0 (verified against the lite-signal 1.2 engine).
+ * Peers @zakkster/lite-devtools ^1.2.0 (allocation panel consumes watchAllocations;
+ * verified against the lite-signal 1.2 engine). The allocation panel charts the engine's
+ * always-on alloc/pool counters and op-5 recomputes -- flat-at-0 allocation against a
+ * climbing work line -- the same way the leak sparkline charts activeNodes.
  *
  * Single file; styles are injected once. Types ship in Studio.d.ts.
  *
  * MIT (c) Zahary Shinikchiev
  */
-import {graph, subscribers, dependencies, monitor, track, toDot, diff, capabilities, watchGraph, leakWatch} from "@zakkster/lite-devtools";
+import {graph, subscribers, dependencies, monitor, track, toDot, diff, capabilities, watchGraph, leakWatch, watchAllocations} from "@zakkster/lite-devtools";
 import {every} from "@zakkster/lite-time";
 
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -129,6 +132,14 @@ const CSS = `
 .lite-studio .ls-node.flash .shape { animation: ls-flash 0.6s ease-out; }
 @keyframes ls-flash { 0% { fill: #1f4a36; filter: drop-shadow(0 0 12px #5fe39f); } 100% { fill: #0a1812; } }
 .lite-studio .ls-edge { stroke: #2a4036; stroke-width: 1.4; fill: none; }
+/* allocation panel (1.2): sparklines for the engine's alloc/pool/recompute feed */
+.lite-studio .ls-alloc-spark { margin-top: 7px; }
+.lite-studio .ls-alloc-spark svg { display: block; width: 100%; }
+.lite-studio .ls-alloc-lbl { font-size: 9px; color: #6f8c7f; margin-bottom: 1px; }
+.lite-studio .ls-alloc-tot { margin-top: 7px; font-size: 10px; color: #5d7a6e; font-variant-numeric: tabular-nums; }
+.lite-studio .ls-kv .v.rec  { color: #5fe39f; } /* work line: phosphor */
+.lite-studio .ls-kv .v.alloc { color: #f5b942; } /* node alloc: amber */
+.lite-studio .ls-kv .v.pool { color: #6fb6ff; } /* pool growth: blue (flat at 0) */
 `;
 
 function injectStyles() {
@@ -288,6 +299,42 @@ export function mount(roots, options = {}) {
         statValueEls[i] = dom("span", "v", r);
         statValueEls[i].textContent = "-";
     }
+    // ----- allocation panel (1.2): watchAllocations feed -----
+    // Three delta readouts + two sparkline strips. The moat lines (node alloc, pool
+    // growth) sit flat at 0 in steady state; under create/dispose churn node alloc
+    // SPIKES while pool growth stays pinned at 0 (the pool absorbing it). The work
+    // line (recomputes) climbs under load. Plain SVG, imperative redraw -- the
+    // panel never instruments the graph it measures (same discipline as the leak
+    // sparkline). data-* hooks mirror the node groups: zero cost, used by tests.
+    const allocPanel = dom("div", "ls-panel ls-alloc", side);
+    allocPanel.setAttribute("data-panel", "allocation");
+    dom("div", "ls-ptag", allocPanel).textContent = "Allocation";
+    const ALLOC_ROWS = [["recompute \u0394", "rec"], ["node alloc \u0394", "alloc"], ["pool growth \u0394", "pool"]];
+    const allocValEls = new Array(3);
+    for (let i = 0; i < 3; i++) {
+        const r = dom("div", "ls-kv", allocPanel);
+        dom("span", "k", r).textContent = ALLOC_ROWS[i][0];
+        const v = dom("span", "v " + ALLOC_ROWS[i][1], r);
+        v.setAttribute("data-k", ALLOC_ROWS[i][1]);
+        v.textContent = "-";
+        allocValEls[i] = v;
+    }
+    // work strip: recomputes/sample, auto-scaled (the climbing line)
+    const workWrap = dom("div", "ls-alloc-spark", allocPanel);
+    dom("div", "ls-alloc-lbl", workWrap).textContent = "recomputes / sample";
+    const workSvg = svg("svg", {height: "26", viewBox: "0 0 208 26", preserveAspectRatio: "none"}, workWrap);
+    const workLine = svg("polyline", {fill: "none", "stroke-width": "1.5", stroke: "#5fe39f", "data-series": "recompute"}, workSvg);
+    // alloc/pool strip: node alloc (amber) over pool growth (blue), shared scale so
+    // "alloc spikes / pool stays 0" reads true
+    const allocWrap = dom("div", "ls-alloc-spark", allocPanel);
+    dom("div", "ls-alloc-lbl", allocWrap).textContent = "node alloc + pool growth / sample";
+    const allocSpkSvg = svg("svg", {height: "22", viewBox: "0 0 208 22", preserveAspectRatio: "none"}, allocWrap);
+    const poolLine = svg("polyline", {fill: "none", "stroke-width": "1.5", stroke: "#6fb6ff", "data-series": "pool"}, allocSpkSvg);
+    const allocLine = svg("polyline", {fill: "none", "stroke-width": "1.5", stroke: "#f5b942", "data-series": "alloc"}, allocSpkSvg);
+    const allocTotals = dom("div", "ls-alloc-tot", allocPanel);
+    allocTotals.setAttribute("data-k", "totals");
+    allocTotals.textContent = capabilities().mutationHook ? "-" : "recompute needs the mutation hook (engine >= 1.2.1)";
+
     const logPanel = dom("div", "ls-panel ls-grow", side);
     dom("div", "ls-ptag", logPanel).textContent = "Lifecycle log";
     const logBody = dom("div", "ls-log", logPanel);
@@ -604,6 +651,55 @@ export function mount(roots, options = {}) {
         leakStop = null;
     }
 
+    // ----- allocation feed (1.2): watchAllocations -> sparklines -----
+    const ALLOC_WIN = 60;
+    const allocSamples = [];
+    function allocWinMax(key) {
+        let m = 0;
+        for (let i = 0; i < allocSamples.length; i++) { const v = allocSamples[i][key]; if (v > m) m = v; }
+        return m;
+    }
+    function allocSparkPoints(key, h, max) {
+        const total = allocSamples.length;
+        const n = total < ALLOC_WIN ? total : ALLOC_WIN;
+        if (n === 0) return "";
+        const first = total - n;
+        const denom = n > 1 ? (n - 1) : 1;
+        let pts = "";
+        for (let i = 0; i < n; i++) {
+            const v = allocSamples[first + i][key];
+            const x = (i * (208 / denom)).toFixed(1);
+            const y = ((h - 2) - (v / max) * (h - 4)).toFixed(1);
+            pts += x + "," + y + " ";
+        }
+        return pts;
+    }
+    function onAllocSample(s) {
+        allocSamples.push(s);
+        if (allocSamples.length > ALLOC_WIN) allocSamples.shift();
+        allocValEls[0].textContent = s.recomputeDelta.toLocaleString();
+        allocValEls[1].textContent = s.allocDelta.toLocaleString();
+        allocValEls[2].textContent = s.poolGrowthDelta.toLocaleString();
+        const recMax = allocWinMax("recomputeDelta") || 1;
+        workLine.setAttribute("points", allocSparkPoints("recomputeDelta", 26, recMax));
+        // shared scale across alloc + pool so "alloc spikes, pool stays 0" reads true
+        const allocMax = allocWinMax("allocDelta") || 1;
+        poolLine.setAttribute("points", allocSparkPoints("poolGrowthDelta", 22, allocMax));
+        allocLine.setAttribute("points", allocSparkPoints("allocDelta", 22, allocMax));
+        allocTotals.textContent = "alloc " + s.totalAllocations.toLocaleString()
+            + "  \u00b7  grow " + s.poolGrowths.toLocaleString()
+            + "  \u00b7  nodes " + (s.activeNodes | 0).toLocaleString();
+    }
+    let allocStop = null;
+    try {
+        // 1s cadence matches the leak sparkline. watchAllocations samples off
+        // lite-time's `every` (off-graph) and counts op-5 recomputes via the
+        // mutation hub -- recompute stays 0 on engines without the hook.
+        allocStop = watchAllocations(onAllocSample, {sampleMs: Math.max(cadenceMs, 1000)}).stop;
+    } catch (_) {
+        allocStop = null;
+    }
+
     const controller = {
         refresh: tick,
         select,
@@ -615,6 +711,10 @@ export function mount(roots, options = {}) {
             if (leakStop) {
                 try { leakStop(); } catch (_) {}
                 leakStop = null;
+            }
+            if (allocStop) {
+                try { allocStop(); } catch (_) {}
+                allocStop = null;
             }
             if (stopCadence) {
                 try {

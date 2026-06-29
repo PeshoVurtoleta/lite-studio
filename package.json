@@ -1,9 +1,10 @@
 {
   "name": "@zakkster/lite-studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "In-page visual debugger for @zakkster/lite-signal reactive graphs. A pure consumer of @zakkster/lite-devtools: live layered DAG view (SVG), node inspector, engine stats, lifecycle log, and DOT export. Non-self-instrumenting -- it never creates a signal, so it adds zero nodes to the graph it inspects. Zero runtime dependencies of its own.",
   "type": "module",
-  "main": "./Studio.js",
+  "main": "Studio.js",
+  "module": "Studio.js",
   "types": "./Studio.d.ts",
   "exports": {
     ".": {
@@ -62,13 +63,18 @@
     "url": "https://github.com/sponsors/PeshoVurtoleta"
   },
   "peerDependencies": {
-    "@zakkster/lite-devtools": "^1.1.0",
+    "@zakkster/lite-devtools": "^1.2.0",
     "@zakkster/lite-time": "^1.0.0"
   },
   "devDependencies": {
-    "@zakkster/lite-devtools": "^1.1.0",
-    "@zakkster/lite-signal": "^1.2.0",
-    "@zakkster/lite-time": "^1.0.1",
+    "@zakkster/lite-devtools": "^1.2.0",
+    "@zakkster/lite-signal": ">=1.6.0-preview",
+    "@zakkster/lite-time": "^1.1.0",
     "happy-dom": "^20.10.1"
+  },
+  "overrides": {
+    "@zakkster/lite-time": {
+      "@zakkster/lite-signal": "$@zakkster/lite-signal"
+    }
   }
 }

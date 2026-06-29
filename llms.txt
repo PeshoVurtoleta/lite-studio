@@ -5,7 +5,7 @@
 > a node inspector, engine stats, a lifecycle log, and DOT export, as a draggable
 > overlay. Non-self-instrumenting: it never creates a signal, so it adds zero nodes
 > to the graph it inspects. ESM only. Zero runtime deps of its own.
-> Peers: @zakkster/lite-devtools ^1.1.0, @zakkster/lite-time ^1.0.0 (lite-signal 1.2 transitive).
+> Peers: @zakkster/lite-devtools ^1.2.0, @zakkster/lite-time ^1.0.0 (lite-signal >= 1.6.0-preview transitive via devtools 1.2).
 
 ## Architecture (separation of concerns)
 
@@ -48,6 +48,11 @@ controller: {
   sampled once a second; line tints red on suspected-growth samples. The
   whole strip is plain SVG, imperative updates -- stays out of the graph
   it measures.
+- Allocation panel (1.2): three sparklines (op-5 recomputes, node allocs, pool
+  growth) + a cumulative totals line, fed by devtools' `watchAllocations` at
+  max(cadenceMs, 1000)ms. Flat-at-0 in steady state; alloc spikes under node
+  create/dispose churn while the pool absorbs it. Imperative SVG, stays out of
+  the graph.
 - Copy DOT: toDot(graph(roots)) to the clipboard.
 
 ## Update model

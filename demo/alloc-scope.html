@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>lite-signal &mdash; allocation scope</title>
+
+    <!--
+      @zakkster/lite-studio 1.2.0 -- allocation panel (standalone demo).
+
+      Charts the engine's OWN counters live: two allocation lines that are the moat
+      (poolGrowthDelta, allocDelta) against the work line that climbs under load
+      (recomputeDelta). The point of the recording: work goes up, pool growth stays
+      flat at 0 -- even in CHURN mode, where node alloc/dispose SPIKES and the pool
+      absorbs it (poolGrowthDelta never leaves 0).
+
+      In lite-studio 1.2.0 the panel's feed is devtools 1.2.0's
+        watchAllocations(cb, { sampleMs })
+      which samples lite-signal's always-on stats() counters off lite-time's `every`
+      (off-graph) and counts recomputes via the op-5 mutation hook. That exact logic
+      is inlined below (setInterval + onGraphMutation) so this file runs against
+      published @zakkster/lite-signal alone, no devtools/lite-time checkout needed.
+
+      Run:  npx serve .   then open this file.
+      To drive the LOCAL engine build instead of the published one, point the import
+      map at ../Signal.js.
+    -->
+
+    <script type="importmap">
+{
+  "imports": {
+    "@zakkster/lite-signal": "https://esm.sh/@zakkster/lite-signal"
+  }
+}
+
+    </script>
+
+    <style>
+        :root {
+            /* Phosphor palette: hex first (fallback), oklch second (wide-gamut). */
+            --bg: #04130a;
+            --bg: oklch(0.16 0.03 156);
+            --panel: #07200f;
+            --panel: oklch(0.21 0.04 156);
+            --panel-line: #0e3a1d;
+            --panel-line: oklch(0.32 0.06 156);
+            --ink: #6ee7b7;
+            --ink: oklch(0.84 0.13 162);
+            --ink-dim: #2f7d54;
+            --ink-dim: oklch(0.55 0.08 160);
+            --phosphor: #34d399;
+            --phosphor: oklch(0.82 0.17 159);
+            --amber: #f59e0b;
+            --amber: oklch(0.79 0.16 70);
+            --cyan: #22d3ee;
+            --cyan: oklch(0.83 0.13 207);
+            --hot: #fb7185;
+            --hot: oklch(0.74 0.18 17);
+            --grid: rgba(52, 211, 153, 0.10);
+
+            --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+            --r-sm: 0.4rem;
+            --r-md: 0.7rem;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100dvh;
+            font-family: var(--mono);
+            color: var(--ink);
+            background-color: var(--bg);
+            /* CRT grid backdrop. */
+            background-image: repeating-linear-gradient(0deg, transparent 0, transparent 2.1rem, rgba(52, 211, 153, 0.045) 2.1rem, rgba(52, 211, 153, 0.045) calc(2.1rem + 1px)),
+            repeating-linear-gradient(90deg, transparent 0, transparent 2.1rem, rgba(52, 211, 153, 0.045) 2.1rem, rgba(52, 211, 153, 0.045) calc(2.1rem + 1px));
+            padding: 1.4rem;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .wrap {
+            max-width: 60rem;
+            margin: 0 auto;
+        }
+
+        header {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 1rem;
+            flex-wrap: wrap;
+            margin-bottom: 1rem;
+        }
+
+        h1 {
+            font-size: 1.05rem;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+            margin: 0;
+            color: var(--phosphor);
+        }
+
+        h1 small {
+            color: var(--ink-dim);
+            font-weight: 400;
+        }
+
+        .tag {
+            font-size: 0.78rem;
+            color: var(--ink-dim);
+        }
+
+        .rec-dot {
+            display: inline-block;
+            width: 0.55rem;
+            height: 0.55rem;
+            border-radius: 50%;
+            background: var(--ink-dim);
+            vertical-align: middle;
+            margin-right: 0.35rem;
+        }
+
+        .rec-dot.live {
+            background: var(--hot);
+            animation: pulse 1.1s ease-in-out infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% {
+                opacity: 1;
+            }
+            50% {
+                opacity: 0.25;
+            }
+        }
+
+        .panel {
+            background-color: var(--panel);
+            border: 1px solid var(--panel-line);
+            border-radius: var(--r-md);
+        }
+
+        .controls {
+            display: flex;
+            align-items: center;
+            gap: 0.8rem 1.1rem;
+            flex-wrap: wrap;
+            padding: 0.8rem 1rem;
+            margin-bottom: 1rem;
+        }
+
+        .controls .grp {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        label.lbl {
+            font-size: 0.72rem;
+            color: var(--ink-dim);
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+        }
+
+        button {
+            font-family: var(--mono);
+            font-size: 0.82rem;
+            color: var(--ink);
+            background-color: #0a2a15;
+            background-color: oklch(0.25 0.05 156);
+            border: 1px solid var(--panel-line);
+            border-radius: var(--r-sm);
+            padding: 0.4rem 0.8rem;
+            cursor: pointer;
+            transition: border-color 0.12s, color 0.12s;
+        }
+
+        button.primary {
+            color: var(--bg);
+            background-color: var(--phosphor);
+            background-color: oklch(0.82 0.17 159);
+            border-color: transparent;
+            font-weight: 600;
+        }
+
+        button.seg {
+            padding: 0.35rem 0.7rem;
+        }
+
+        button.seg[aria-pressed="true"] {
+            color: var(--bg);
+            background-color: var(--cyan);
+            background-color: oklch(0.83 0.13 207);
+            border-color: transparent;
+        }
+
+        @media (hover: hover) {
+            button:hover {
+                border-color: var(--ink);
+            }
+
+            button.primary:hover {
+                color: var(--bg);
+                border-color: transparent;
+                filter: brightness(1.08);
+            }
+        }
+
+        input[type="range"] {
+            width: 11rem;
+            accent-color: #34d399;
+            accent-color: oklch(0.82 0.17 159);
+        }
+
+        .seg-wrap {
+            display: inline-flex;
+            gap: 0.3rem;
+        }
+
+        .val {
+            font-variant-numeric: tabular-nums;
+            color: var(--ink);
+            min-width: 3.2rem;
+        }
+
+        .scope-wrap {
+            position: relative;
+            padding: 0.6rem;
+            margin-bottom: 1rem;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 22rem;
+            border-radius: var(--r-sm);
+        }
+
+        .scope-label {
+            position: absolute;
+            font-size: 0.68rem;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            pointer-events: none;
+        }
+
+        .scope-label.work {
+            left: 1rem;
+            top: 1rem;
+            color: var(--phosphor);
+        }
+
+        .scope-label.alloc {
+            left: 1rem;
+            top: 13.6rem;
+            color: var(--amber);
+        }
+
+        .scope-label .swatch {
+            display: inline-block;
+            width: 0.7rem;
+            height: 0.16rem;
+            vertical-align: middle;
+            margin-right: 0.3rem;
+        }
+
+        .scope-label .swatch.p {
+            background: var(--phosphor);
+        }
+
+        .scope-label .swatch.a {
+            background: var(--amber);
+        }
+
+        .scope-label .swatch.c {
+            background: var(--cyan);
+        }
+
+        .readouts {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 1px;
+            background: var(--panel-line);
+            border: 1px solid var(--panel-line);
+            border-radius: var(--r-md);
+            overflow: hidden;
+        }
+
+        .cell {
+            background-color: var(--panel);
+            padding: 0.7rem 0.85rem;
+        }
+
+        .cell .k {
+            font-size: 0.66rem;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--ink-dim);
+        }
+
+        .cell .v {
+            font-size: 1.15rem;
+            font-variant-numeric: tabular-nums;
+            margin-top: 0.2rem;
+        }
+
+        .cell .v.green {
+            color: var(--phosphor);
+        }
+
+        .cell .v.amber {
+            color: var(--amber);
+        }
+
+        .cell .v.cyan {
+            color: var(--cyan);
+        }
+
+        .cell .u {
+            font-size: 0.62rem;
+            color: var(--ink-dim);
+            margin-left: 0.25rem;
+        }
+
+        @media (max-width: 40rem) {
+            .readouts {
+                grid-template-columns: repeat(2, 1fr);
+            }
+        }
+
+        footer {
+            margin-top: 1rem;
+            font-size: 0.72rem;
+            color: var(--ink-dim);
+            line-height: 1.5;
+        }
+
+        code {
+            color: var(--ink);
+        }
+    </style>
+</head>
+<body>
+<div class="wrap">
+
+    <header>
+        <h1>lite-signal &middot; allocation scope
+            <small>&mdash; lite-studio 1.2.0</small>
+        </h1>
+        <div class="tag"><span id="rec-dot" class="rec-dot"></span><span id="rec-text">idle</span></div>
+    </header>
+
+    <div class="panel controls">
+        <button id="run" class="primary">Start</button>
+        <div class="grp">
+            <label class="lbl">Mode</label>
+            <div class="seg-wrap" id="modes">
+                <button class="seg" data-mode="steady" aria-pressed="true">Steady</button>
+                <button class="seg" data-mode="churn" aria-pressed="false">Churn</button>
+            </div>
+        </div>
+        <div class="grp">
+            <label class="lbl" for="intensity">Load</label>
+            <input id="intensity" type="range" min="0" max="2000" step="20">
+            <span id="intensity-val" class="val">&mdash;</span>
+        </div>
+        <button id="reset">Reset trace</button>
+    </div>
+
+    <div class="panel scope-wrap">
+        <canvas id="scope"></canvas>
+        <div class="scope-label work"><span class="swatch p"></span>Work &mdash; recomputes / sample</div>
+        <div class="scope-label alloc"><span class="swatch a"></span>Alloc<span class="swatch c"
+                                                                                style="margin-left:0.6rem"></span>Pool
+            growth &mdash; / sample
+        </div>
+    </div>
+
+    <div class="readouts">
+        <div class="cell">
+            <div class="k">Recomputes (total)</div>
+            <div id="cum-rec" class="v green">0</div>
+        </div>
+        <div class="cell">
+            <div class="k">Node allocations (total)</div>
+            <div id="cum-alloc" class="v amber">0</div>
+        </div>
+        <div class="cell">
+            <div class="k">Pool growths (total)</div>
+            <div id="cum-pool" class="v cyan">0</div>
+        </div>
+        <div class="cell">
+            <div class="k">Active nodes</div>
+            <div id="nodes" class="v">0</div>
+        </div>
+        <div class="cell">
+            <div class="k">Recompute &Delta;</div>
+            <div id="rate-rec" class="v green">0<span class="u">/samp</span></div>
+        </div>
+        <div class="cell">
+            <div class="k">Alloc &Delta;</div>
+            <div id="rate-alloc" class="v amber">0<span class="u">/samp</span></div>
+        </div>
+        <div class="cell">
+            <div class="k">Pool growth &Delta;</div>
+            <div id="rate-pool" class="v cyan">0<span class="u">/samp</span></div>
+        </div>
+        <div class="cell">
+            <div class="k">Frame rate</div>
+            <div id="fps" class="v">0<span class="u">fps</span></div>
+        </div>
+    </div>
+
+    <footer>
+        Steady mode runs a fixed reactive DAG (one source &rarr; 3 layers &rarr; effects) and only
+        invalidates it: recomputes climb, <code>allocDelta</code> and <code>poolGrowthDelta</code> sit at 0.
+        Churn mode also creates and disposes nodes every frame: <code>allocDelta</code> spikes (amber) &mdash; the
+        engine pulling from the pool, by design &mdash; while <code>poolGrowthDelta</code> (cyan) stays pinned at 0,
+        the pool absorbing every acquire. The two allocation lines come from always-on engine counters
+        (<code>stats().totalAllocations</code> / <code>poolGrowths</code>); the work line counts op-5
+        recomputes through the mutation hook &mdash; the same feed <code>watchAllocations</code> ships in lite-studio
+        1.2.0.
+    </footer>
+
+</div>
+
+<script type="module">
+    import {signal, computed, effect, dispose, stats, onGraphMutation} from "@zakkster/lite-signal";
+
+    // ---- constants ---------------------------------------------------------------
+    const TAU = Math.PI * 2;          // (precomputed per convention; scope uses it for the dot)
+    const W = 32;                     // DAG width per layer (power of 2)
+    const WMASK = W - 1;
+    const CAP = 256;                  // scope ring length (power of 2)
+    const MASK = CAP - 1;
+    const SAMPLE_MS = 100;            // watchAllocations sample cadence
+    const INITIAL_INTENSITY = 300;    // source-sets per frame
+    const CHURN_N = 64;               // create+dispose count per frame in churn mode
+
+    // ---- reactive workload (built once; warmed; then only invalidated) -----------
+    // One source -> L1 -> L2 -> leaves -> effects. Setting SRC dirties the whole
+    // chain; the effects pull the leaves on flush, forcing a full recompute. After
+    // warmup the link set is stable, so steady-state recompute reuses pooled nodes
+    // and links: zero allocation, zero pool growth.
+    const SRC = signal(0);
+    const L1 = new Array(W), L2 = new Array(W), LEAF = new Array(W), STOPS = new Array(W);
+    for (let i = 0; i < W; i++) {
+        const k = i;
+        L1[i] = computed(() => SRC() + k);
+    }
+    for (let i = 0; i < W; i++) {
+        const a = L1[i], b = L1[(i + 1) & WMASK];
+        L2[i] = computed(() => a() + b());
+    }
+    for (let i = 0; i < W; i++) {
+        const a = L2[i], b = L2[(i + 3) & WMASK];
+        LEAF[i] = computed(() => a() * 2 + b());
+    }
+    let _sink = 0;
+    for (let i = 0; i < W; i++) {
+        const lf = LEAF[i];
+        STOPS[i] = effect(() => {
+            _sink = lf();
+        });
+    }
+
+    let _tick = 0;
+
+    function pump(n) {
+        for (let i = 0; i < n; i++) {
+            _tick = (_tick + 1) | 0;
+            SRC.set(_tick);
+        }
+    }
+
+    // Churn: acquire CHURN_N pooled nodes and immediately return them. Node alloc
+    // and dispose counters move; pool growth does not, because freed slots are
+    // reused. _churn is hoisted so the loop itself allocates nothing per frame.
+    const _churn = new Array(CHURN_N);
+
+    function churnOnce() {
+        for (let i = 0; i < CHURN_N; i++) _churn[i] = computed(constZero);
+        for (let i = 0; i < CHURN_N; i++) dispose(_churn[i]);
+    }
+
+    function constZero() {
+        return 0;
+    }
+
+    // warm the JIT and grow the node/link pools to cover BOTH the steady graph and
+    // the churn working set, before any sampling -- so poolGrowthDelta reads a clean
+    // flat 0 in both modes once recording starts (the one-time growth lands here,
+    // pre-baseline, not on screen).
+    pump(80);
+    for (let i = 0; i < 8; i++) churnOnce();
+
+    // ---- watchAllocations (devtools 1.2.0 logic, inlined) ------------------------
+    const REC_RING = new Float64Array(CAP);
+    const ALLOC_RING = new Float64Array(CAP);
+    const POOL_RING = new Float64Array(CAP);
+    let _head = 0, _count = 0;
+
+    let _recompute = 0;
+    onGraphMutation((op) => {
+        if (op === 5) _recompute = (_recompute + 1) | 0;
+    });
+
+    let _pAlloc = 0, _pGrowth = 0, _pRecompute = 0;
+    let _cumAlloc = 0, _cumGrowth = 0, _cumRecompute = 0;
+    let _sampleTimer = 0;
+
+    function rebaseline() {
+        const s = stats();
+        _pAlloc = s.totalAllocations | 0;
+        _pGrowth = s.poolGrowths | 0;
+        _pRecompute = _recompute;
+    }
+
+    function sampleOnce() {
+        const s = stats();
+        const alloc = s.totalAllocations | 0, growth = s.poolGrowths | 0;
+        REC_RING[_head] = _recompute - _pRecompute;
+        ALLOC_RING[_head] = alloc - _pAlloc;
+        POOL_RING[_head] = growth - _pGrowth;
+        _head = (_head + 1) & MASK;
+        if (_count < CAP) _count = (_count + 1) | 0;
+        _pAlloc = alloc;
+        _pGrowth = growth;
+        _pRecompute = _recompute;
+        _cumAlloc = alloc;
+        _cumGrowth = growth;
+        _cumRecompute = _recompute;
+    }
+
+    function clearTrace() {
+        for (let i = 0; i < CAP; i++) {
+            REC_RING[i] = 0;
+            ALLOC_RING[i] = 0;
+            POOL_RING[i] = 0;
+        }
+        _head = 0;
+        _count = 0;
+        rebaseline();
+    }
+
+    // ---- cached DOM ($-prefixed) -------------------------------------------------
+    const $canvas = document.getElementById("scope");
+    const $ctx = $canvas.getContext("2d");
+    const $run = document.getElementById("run");
+    const $reset = document.getElementById("reset");
+    const $modes = document.getElementById("modes");
+    const $intensity = document.getElementById("intensity");
+    const $intensityVal = document.getElementById("intensity-val");
+    const $recDot = document.getElementById("rec-dot");
+    const $recText = document.getElementById("rec-text");
+    const $cumRec = document.getElementById("cum-rec");
+    const $cumAlloc = document.getElementById("cum-alloc");
+    const $cumPool = document.getElementById("cum-pool");
+    const $nodes = document.getElementById("nodes");
+    const $rateRec = document.getElementById("rate-rec");
+    const $rateAlloc = document.getElementById("rate-alloc");
+    const $ratePool = document.getElementById("rate-pool");
+    const $fps = document.getElementById("fps");
+
+    // theme colors pulled once
+    const css = getComputedStyle(document.documentElement);
+    const PHOSPHOR = css.getPropertyValue("--phosphor").trim() || "#34d399";
+    const AMBER = css.getPropertyValue("--amber").trim() || "#f59e0b";
+    const CYAN = css.getPropertyValue("--cyan").trim() || "#22d3ee";
+    const GRID = "rgba(52,211,153,0.10)";
+
+    // ---- canvas sizing (cached; recomputed on resize only) -----------------------
+    let _cw = 0, _ch = 0;
+
+    function resizeCanvas() {
+        const r = $canvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        _cw = Math.max(320, r.width | 0);
+        _ch = Math.max(220, r.height | 0);
+        $canvas.width = (_cw * dpr) | 0;
+        $canvas.height = (_ch * dpr) | 0;
+        $ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+
+    // ---- scope render (zero allocation) ------------------------------------------
+    function ringMax(buf) {
+        let m = 0;
+        for (let i = 0; i < CAP; i++) {
+            const v = buf[i];
+            if (v > m) m = v;
+        }
+        return m;
+    }
+
+    function drawGrid(x0, y0, w, hh) {
+        $ctx.strokeStyle = GRID;
+        $ctx.lineWidth = 1;
+        $ctx.beginPath();
+        for (let i = 0; i <= 4; i++) {
+            const y = y0 + (i / 4) * hh;
+            $ctx.moveTo(x0, y);
+            $ctx.lineTo(x0 + w, y);
+        }
+        for (let i = 0; i <= 8; i++) {
+            const x = x0 + (i / 8) * w;
+            $ctx.moveTo(x, y0);
+            $ctx.lineTo(x, y0 + hh);
+        }
+        $ctx.stroke();
+    }
+
+    function drawTrace(buf, x0, y0, w, hh, max, color, fill) {
+        if (_count === 0) return;
+        const n = _count;
+        const start = (_head - n + CAP) & MASK;
+        const denom = n === 1 ? 1 : (n - 1);
+        $ctx.strokeStyle = color;
+        $ctx.lineWidth = 2;
+        $ctx.beginPath();
+        let lastX = x0;
+        for (let j = 0; j < n; j++) {
+            const v = buf[(start + j) & MASK];
+            const x = x0 + (j / denom) * w;
+            const y = y0 + hh - (v / max) * hh;
+            if (j === 0) $ctx.moveTo(x, y); else $ctx.lineTo(x, y);
+            lastX = x;
+        }
+        $ctx.stroke();
+        if (fill) {
+            $ctx.lineTo(lastX, y0 + hh);
+            $ctx.lineTo(x0, y0 + hh);
+            $ctx.closePath();
+            $ctx.globalAlpha = 0.12;
+            $ctx.fillStyle = color;
+            $ctx.fill();
+            $ctx.globalAlpha = 1;
+        }
+    }
+
+    function drawScope() {
+        const w = _cw, h = _ch, padL = 10, padR = 10, padT = 8, padB = 8, gap = 22;
+        const plotW = w - padL - padR;
+        const usableH = h - padT - padB - gap;
+        const aTop = padT, aH = usableH * 0.58;
+        const bTop = aTop + aH + gap, bH = usableH * 0.42;
+        $ctx.clearRect(0, 0, w, h);
+        drawGrid(padL, aTop, plotW, aH);
+        drawGrid(padL, bTop, plotW, bH);
+        // work region (auto-scaled to its own window max)
+        const recMax = ringMax(REC_RING) || 1;
+        drawTrace(REC_RING, padL, aTop, plotW, aH, recMax, PHOSPHOR, true);
+        // allocation region (alloc + pool share one scale so "pool at 0 vs alloc spike" reads true)
+        const allocMax = ringMax(ALLOC_RING) || 1;
+        drawTrace(POOL_RING, padL, bTop, plotW, bH, allocMax, CYAN, false);
+        drawTrace(ALLOC_RING, padL, bTop, plotW, bH, allocMax, AMBER, false);
+    }
+
+    // ---- telemetry (throttled ~7.5Hz) --------------------------------------------
+    function latest(buf) {
+        return _count === 0 ? 0 : buf[(_head - 1 + CAP) & MASK];
+    }
+
+    function updateTelemetry() {
+        $cumRec.textContent = _cumRecompute.toLocaleString();
+        $cumAlloc.textContent = _cumAlloc.toLocaleString();
+        $cumPool.textContent = _cumGrowth.toLocaleString();
+        $nodes.textContent = (stats().activeNodes | 0).toLocaleString();
+        $rateRec.innerHTML = latest(REC_RING).toLocaleString() + '<span class="u">/samp</span>';
+        $rateAlloc.innerHTML = latest(ALLOC_RING).toLocaleString() + '<span class="u">/samp</span>';
+        $ratePool.innerHTML = latest(POOL_RING).toLocaleString() + '<span class="u">/samp</span>';
+        $fps.innerHTML = _fps + '<span class="u">fps</span>';
+    }
+
+    // ---- frame loop --------------------------------------------------------------
+    let _running = false, _mode = "steady", _intensityN = INITIAL_INTENSITY;
+    let _frame = 0, _fps = 0, _fpsFrames = 0, _lastFpsT = 0;
+
+    function loop(t) {
+        if (!_running) return;
+        pump(_intensityN);
+        if (_mode === "churn") churnOnce();
+        drawScope();
+        _fpsFrames = (_fpsFrames + 1) | 0;
+        if (t - _lastFpsT >= 500) {
+            _fps = Math.round((_fpsFrames * 1000) / (t - _lastFpsT));
+            _fpsFrames = 0;
+            _lastFpsT = t;
+        }
+        if ((_frame & 7) === 0) updateTelemetry();
+        _frame = (_frame + 1) | 0;
+        requestAnimationFrame(loop);
+    }
+
+    function start() {
+        if (_running) return;
+        _running = true;
+        rebaseline();
+        _sampleTimer = setInterval(sampleOnce, SAMPLE_MS);
+        _lastFpsT = performance.now();
+        $run.textContent = "Stop";
+        $recDot.classList.add("live");
+        $recText.textContent = "recording";
+        requestAnimationFrame(loop);
+    }
+
+    function stop() {
+        _running = false;
+        if (_sampleTimer) {
+            clearInterval(_sampleTimer);
+            _sampleTimer = 0;
+        }
+        $run.textContent = "Start";
+        $recDot.classList.remove("live");
+        $recText.textContent = "paused";
+        updateTelemetry();
+    }
+
+    // ---- controls ----------------------------------------------------------------
+    $run.addEventListener("click", () => {
+        _running ? stop() : start();
+    });
+    $reset.addEventListener("click", () => {
+        clearTrace();
+        drawScope();
+        updateTelemetry();
+    });
+    $modes.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-mode]");
+        if (btn === null) return;
+        _mode = btn.dataset.mode;
+        const all = $modes.querySelectorAll("button[data-mode]");
+        for (let i = 0; i < all.length; i++) all[i].setAttribute("aria-pressed", String(all[i] === btn));
+    });
+    $intensity.addEventListener("input", () => {
+        _intensityN = $intensity.value | 0;
+        $intensityVal.textContent = _intensityN.toLocaleString() + "/f";
+    });
+
+    // ---- init (hook UI initial values from state) --------------------------------
+    $intensity.value = String(INITIAL_INTENSITY);
+    $intensityVal.textContent = INITIAL_INTENSITY.toLocaleString() + "/f";
+    resizeCanvas();
+    clearTrace();
+    drawScope();
+    updateTelemetry();
+</script>
+</body>
+</html>

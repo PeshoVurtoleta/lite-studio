@@ -51,6 +51,8 @@ export interface StudioController {
  *   - inspector (click any node for kind / id / value / observed + chips)
  *   - engine stats (signals/computeds/effects/activeLinks/activeNodes/pooledLinks)
  *   - lifecycle log + leak sparkline (60 samples, red on suspected growth)
+ *   - allocation panel (1.2): recompute / node-alloc / pool-growth sparklines,
+ *     fed by devtools' watchAllocations at max(cadenceMs, 1000)ms
  *   - Copy DOT button (Graphviz export of the current graph)
  *
  * Requires a DOM at call time; throws otherwise.
